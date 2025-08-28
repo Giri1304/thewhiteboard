@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-time Brainstorming Board | My Best Project</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            overscroll-behavior: none; /* Prevents pull-to-refresh on canvas */
+        }
+        #canvas {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            cursor: grab;
+        }
+        .note {
+            position: absolute;
+            width: 200px;
+            min-height: 100px;
+            padding: 12px;
+            border-radius: 8px;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            cursor: move;
+            display: flex;
+            flex-direction: column;
+            transition: transform 0.2s ease-in-out, box-shadow 0.2s ease-in-out;
+        }
+        .note:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+        }
+        .note-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .user-name {
+            font-size: 0.75rem;
+            font-weight: 600;
+            color: #4b5563;
+        }
+        .delete-btn {
+            background: none;
+            border: none;
+            color: #9ca3af;
+            cursor: pointer;
+            font-size: 1.2rem;
+            line-height: 1;
+            padding: 2px;
+        }
+        .delete-btn:hover {
+            color: #ef4444;
+        }
+        .note-content {
+            flex-grow: 1;
+            outline: none;
+            font-size: 0.9rem;
+            color: #1f2937;
+            cursor: text; /* Change cursor to indicate text is editable */
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800 flex flex-col h-screen overflow-hidden">
+
+    <!-- Header -->
+    <header class="bg-white shadow-md z-20">
+        <div class="container mx-auto px-4 py-3 flex justify-between items-center">
+            <h1 class="text-xl font-bold text-gray-800">Collaborative Board</h1>
+            <div class="flex items-center space-x-4">
+                <div id="sessionInfo" class="text-sm text-gray-600 hidden">
+                    Board ID: <strong id="boardIdDisplay" class="select-all cursor-pointer bg-gray-200 px-2 py-1 rounded"></strong>
+                </div>
+                <button id="addNoteBtn" class="bg-blue-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-blue-700 transition-colors shadow">
+                    Add Note
+                </button>
+                <button id="exitBoardBtn" class="bg-red-600 text-white font-semibold py-2 px-4 rounded-lg hover:bg-red-700 transition-colors shadow hidden">
+                    Exit Board
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Canvas -->
+    <main id="canvas" class="flex-grow bg-gray-200"></main>
+
+    <!-- Modal for Creating/Joining a Board -->
+    <div id="modal" class="fixed inset-0 bg-gray-900 bg-opacity-75 flex items-center justify-center z-50">
+        <div class="bg-white p-8 rounded-lg shadow-2xl w-full max-w-md text-center">
+            <h2 class="text-2xl font-bold mb-4">Welcome!</h2>
+            <p class="text-gray-600 mb-6">Enter your name to get started.</p>
+            <div class="mb-6">
+                 <input type="text" id="userNameInput" placeholder="Your Name" class="w-full border-2 border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500" disabled>
+            </div>
+            <div class="space-y-4">
+                <button id="createBoardBtn" class="w-full bg-green-600 text-white font-bold py-3 px-6 rounded-lg hover:bg-green-700 transition-all disabled:bg-gray-400 disabled:cursor-not-allowed" disabled>Create New Board</button>
+                <div class="relative flex items-center">
+                    <hr class="w-full border-gray-300"/>
+                    <span class="absolute left-1/2 -translate-x-1/2 bg-white px-2 text-gray-500">OR</span>
+                </div>
+                <div class="flex space-x-2">
+                    <input type="text" id="joinBoardInput" placeholder="Enter Board ID to join" class="flex-grow border-2 border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-200" disabled>
+                    <button id="joinBoardBtn" class="bg-gray-700 text-white font-bold py-3 px-6 rounded-lg hover:bg-gray-800 transition-all disabled:bg-gray-400 disabled:cursor-not-allowed" disabled>Join</button>
+                </div>
+            </div>
+            <p id="modalError" class="text-red-500 mt-4 h-4"></p>
+        </div>
+    </div>
+
+    <script type="module">
+        // Import Firebase modules. These are loaded from Google's CDN.
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- GLOBAL VARIABLES & CONFIG ---
+        const canvas = document.getElementById('canvas');
+        const modal = document.getElementById('modal');
+        const modalError = document.getElementById('modalError');
+        
+        // These global variables are expected to be provided by the environment.
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        
+        // --- YOUR FIREBASE PROJECT CONFIGURATION ---
+        // This object connects the web app to your personal Firebase project.
+        const firebaseConfig = {
+            apiKey: "AIzaSyAvplZ39FjW1e9GWa1gtmHdRUST8wRDqlw",
+            authDomain: "mywhiteboardproject.firebaseapp.com",
+            projectId: "mywhiteboardproject",
+            storageBucket: "mywhiteboardproject.appspot.com",
+            messagingSenderId: "475449735680",
+        };
+
+        let db, auth, userId;
+        let currentBoardId = null;
+        let currentUserName = "Anonymous";
+        let unsubscribeFromNotes = null; // Function to stop listening for note changes
+
+        // State for dragging notes
+        let activeNote = null;
+        let offsetX, offsetY;
+
+        // --- INITIALIZATION ---
+
+        /**
+         * Initializes the Firebase app, authenticates the user, and sets up UI listeners.
+         */
+        async function main() {
+            const createBoardBtn = document.getElementById('createBoardBtn');
+            const joinBoardBtn = document.getElementById('joinBoardBtn');
+            const joinBoardInput = document.getElementById('joinBoardInput');
+            const userNameInput = document.getElementById('userNameInput');
+
+            // App starts with controls disabled until authentication is successful.
+            // This prevents race conditions and permission errors.
+
+            const app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+
+            setupEventListeners();
+
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    userId = user.uid;
+                    console.log("Authenticated successfully. UserID:", userId);
+
+                    // Enable controls now that user is authenticated
+                    createBoardBtn.disabled = false;
+                    joinBoardBtn.disabled = false;
+                    joinBoardInput.disabled = false;
+                    userNameInput.disabled = false;
+                    modalError.textContent = ''; // Clear any previous auth errors
+
+                    // Check URL for a board ID to automatically join
+                    const urlParams = new URLSearchParams(window.location.search);
+                    const boardIdFromUrl = urlParams.get('board');
+                    if (boardIdFromUrl) {
+                        // If joining from a URL, we still need a name.
+                        // For simplicity, we won't auto-join and will let the user enter their name and click join.
+                        joinBoardInput.value = boardIdFromUrl;
+                    }
+                } else {
+                    // This case would happen if sign-in fails or user signs out.
+                    userId = null;
+                    createBoardBtn.disabled = true;
+                    joinBoardBtn.disabled = true;
+                    joinBoardInput.disabled = true;
+                    userNameInput.disabled = true;
+                    console.log("User is not authenticated.");
+                }
+            });
+
+            // --- AUTHENTICATION PROCESS ---
+            try {
+                // Only attempt to sign in if there is no currently authenticated user.
+                if (!auth.currentUser) {
+                    console.log("No current user, attempting anonymous sign in...");
+                    // This ensures we always authenticate against the project in firebaseConfig.
+                    await signInAnonymously(auth);
+                }
+            } catch (error)
+                {
+                console.error("Authentication failed:", error);
+                modalError.textContent = "Could not start a session. Please refresh.";
+            }
+        }
+
+        // --- FIREBASE & DATA LOGIC ---
+
+        /**
+         * Validates name and creates a new board document in Firestore.
+         */
+        async function createNewBoard() {
+            const userName = document.getElementById('userNameInput').value.trim();
+            if (!userName) {
+                modalError.textContent = "Please enter your name.";
+                return;
+            }
+            currentUserName = userName;
+
+            try {
+                // Public path for collaborative apps
+                const boardsCollectionRef = collection(db, `artifacts/${appId}/public/data/boards`);
+                const newBoardRef = await addDoc(boardsCollectionRef, {
+                    createdAt: serverTimestamp(),
+                    owner: userId
+                });
+                await joinBoard(newBoardRef.id);
+            } catch (error) {
+                console.error("Error creating board:", error);
+                modalError.textContent = "Could not create a new board.";
+            }
+        }
+
+        /**
+         * Joins an existing board, validates it, and subscribes to its notes.
+         * @param {string} boardId - The ID of the board to join.
+         */
+        async function joinBoard(boardId) {
+            modalError.textContent = '';
+            if (!boardId) {
+                modalError.textContent = "Please enter a Board ID.";
+                return;
+            }
+            
+            // If the user name is not set yet (e.g., from create flow), get it now.
+            if (currentUserName === "Anonymous") {
+                 const userName = document.getElementById('userNameInput').value.trim();
+                 if (!userName) {
+                    modalError.textContent = "Please enter your name.";
+                    return;
+                }
+                currentUserName = userName;
+            }
+
+            try {
+                const boardDocRef = doc(db, `artifacts/${appId}/public/data/boards/${boardId}`);
+                const boardDocSnap = await getDoc(boardDocRef);
+
+                if (!boardDocSnap.exists()) {
+                    modalError.textContent = "Board not found. Please check the ID.";
+                    currentUserName = "Anonymous"; // Reset name on failure
+                    return;
+                }
+
+                currentBoardId = boardId;
+                
+                // Update URL to reflect the current board without reloading
+                const url = new URL(window.location);
+                url.searchParams.set('board', boardId);
+                window.history.pushState({}, '', url);
+
+                document.getElementById('boardIdDisplay').textContent = boardId;
+                document.getElementById('sessionInfo').classList.remove('hidden');
+                document.getElementById('exitBoardBtn').classList.remove('hidden');
+                
+                subscribeToNotes(boardId);
+                modal.classList.add('hidden');
+
+            } catch (error) {
+                console.error("Error joining board:", error);
+                modalError.textContent = "An error occurred while joining the board.";
+                currentUserName = "Anonymous"; // Reset name on failure
+            }
+        }
+
+        /**
+         * Exits the current board and returns to the welcome modal.
+         */
+        function exitBoard() {
+            // Unsubscribe from the real-time listener to prevent memory leaks.
+            if (unsubscribeFromNotes) {
+                unsubscribeFromNotes();
+                unsubscribeFromNotes = null;
+            }
+
+            // Clear all notes from the UI.
+            canvas.innerHTML = '';
+
+            // Reset application state.
+            currentBoardId = null;
+            currentUserName = "Anonymous";
+            document.getElementById('sessionInfo').classList.add('hidden');
+            document.getElementById('exitBoardBtn').classList.add('hidden');
+
+            // Show the welcome modal again.
+            modal.classList.remove('hidden');
+
+            // Clean the board ID from the URL.
+            const url = new URL(window.location);
+            url.searchParams.delete('board');
+            window.history.pushState({}, '', url);
+        }
+
+        /**
+         * Listens for real-time updates to the notes in the current board.
+         * @param {string} boardId - The ID of the board to listen to.
+         */
+        function subscribeToNotes(boardId) {
+            // Unsubscribe from any previous listener
+            if (unsubscribeFromNotes) {
+                unsubscribeFromNotes();
+            }
+            
+            const notesCollectionRef = collection(db, `artifacts/${appId}/public/data/boards/${boardId}/notes`);
+            
+            unsubscribeFromNotes = onSnapshot(notesCollectionRef, (snapshot) => {
+                snapshot.docChanges().forEach((change) => {
+                    const noteData = change.doc.data();
+                    const noteId = change.doc.id;
+
+                    if (change.type === "added") {
+                        renderNote(noteId, noteData);
+                    }
+                    if (change.type === "modified") {
+                        updateNoteInUI(noteId, noteData);
+                    }
+                    if (change.type === "removed") {
+                        removeNoteFromUI(noteId);
+                    }
+                });
+            });
+        }
+
+        /**
+         * Adds a new note to the current board in Firestore.
+         */
+        async function addNote() {
+            if (!currentBoardId) return;
+            try {
+                const notesCollectionRef = collection(db, `artifacts/${appId}/public/data/boards/${currentBoardId}/notes`);
+                await addDoc(notesCollectionRef, {
+                    content: "New idea...",
+                    position: { x: 100, y: 100 },
+                    color: getRandomColor(),
+                    author: userId,
+                    userName: currentUserName, // Add user's name to the note data
+                    createdAt: serverTimestamp()
+                });
+            } catch (error) {
+                console.error("Error adding note:", error);
+            }
+        }
+
+        /**
+         * Updates a note's position in Firestore.
+         * @param {string} noteId - The ID of the note to update.
+         * @param {{x: number, y: number}} newPosition - The new position.
+         */
+        async function updateNotePosition(noteId, newPosition) {
+            if (!currentBoardId) return;
+            const noteDocRef = doc(db, `artifacts/${appId}/public/data/boards/${currentBoardId}/notes/${noteId}`);
+            await updateDoc(noteDocRef, { position: newPosition });
+        }
+
+        /**
+         * Updates a note's content in Firestore.
+         * @param {string} noteId - The ID of the note to update.
+         * @param {string} newContent - The new text content.
+         */
+        async function updateNoteContent(noteId, newContent) {
+            if (!currentBoardId) return;
+            const noteDocRef = doc(db, `artifacts/${appId}/public/data/boards/${currentBoardId}/notes/${noteId}`);
+            await updateDoc(noteDocRef, { content: newContent });
+        }
+
+        /**
+         * Deletes a note from Firestore.
+         * @param {string} noteId - The ID of the note to delete.
+         */
+        async function deleteNote(noteId) {
+            if (!currentBoardId) return;
+            const noteDocRef = doc(db, `artifacts/${appId}/public/data/boards/${currentBoardId}/notes/${noteId}`);
+            await deleteDoc(noteDocRef);
+        }
+
+
+        // --- UI & DOM MANIPULATION ---
+
+        /**
+         * Creates and appends a note element to the canvas.
+         * @param {string} id - The note's unique ID.
+         * @param {object} data - The note's data (content, position, color).
+         */
+        function renderNote(id, data) {
+            const noteElement = document.createElement('div');
+            noteElement.className = 'note';
+            noteElement.id = `note-${id}`;
+            noteElement.style.left = `${data.position.x}px`;
+            noteElement.style.top = `${data.position.y}px`;
+            noteElement.style.backgroundColor = data.color;
+
+            noteElement.innerHTML = `
+                <div class="note-header">
+                    <span class="user-name">${data.userName || 'Anonymous'}</span>
+                    <button class="delete-btn" title="Delete Note">&times;</button>
+                </div>
+                <div class="note-content" contenteditable="true">${data.content}</div>
+            `;
+
+            canvas.appendChild(noteElement);
+
+            // Add event listeners for this new note
+            const contentDiv = noteElement.querySelector('.note-content');
+            contentDiv.addEventListener('blur', () => {
+                updateNoteContent(id, contentDiv.innerText);
+            });
+
+            const deleteButton = noteElement.querySelector('.delete-btn');
+            deleteButton.addEventListener('click', (e) => {
+                e.stopPropagation();
+                deleteNote(id);
+            });
+        }
+        
+        /**
+         * Updates an existing note's position and content in the UI.
+         * @param {string} id - The note's unique ID.
+         * @param {object} data - The note's updated data.
+         */
+        function updateNoteInUI(id, data) {
+            const noteElement = document.getElementById(`note-${id}`);
+            if (noteElement) {
+                // Only update if the element is not being dragged by the current user
+                if (activeNote !== noteElement) {
+                    noteElement.style.left = `${data.position.x}px`;
+                    noteElement.style.top = `${data.position.y}px`;
+                }
+                const contentDiv = noteElement.querySelector('.note-content');
+                if (document.activeElement !== contentDiv) {
+                     contentDiv.innerText = data.content;
+                }
+            }
+        }
+        
+        /**
+         * Removes a note element from the canvas.
+         * @param {string} id - The ID of the note to remove.
+         */
+        function removeNoteFromUI(id) {
+            const noteElement = document.getElementById(`note-${id}`);
+            if (noteElement) {
+                noteElement.remove();
+            }
+        }
+
+        // --- DRAG & DROP LOGIC ---
+
+        function startDrag(e) {
+            // Do not start dragging if the click is on the content area or the delete button.
+            // This allows the content to be edited and the delete button to be clicked.
+            if (e.target.classList.contains('note-content') || e.target.classList.contains('delete-btn') || e.target.classList.contains('user-name')) {
+                return;
+            }
+
+            // Find the note element that was clicked on
+            const targetNote = e.target.closest('.note');
+            if (targetNote) {
+                e.preventDefault();
+                activeNote = targetNote;
+                
+                const rect = activeNote.getBoundingClientRect();
+                const canvasRect = canvas.getBoundingClientRect();
+
+                offsetX = e.clientX - rect.left;
+                offsetY = e.clientY - rect.top;
+
+                // Add classes for visual feedback
+                activeNote.style.zIndex = 1000;
+            }
+        }
+
+        function drag(e) {
+            if (activeNote) {
+                e.preventDefault();
+                const canvasRect = canvas.getBoundingClientRect();
+
+                let x = e.clientX - canvasRect.left - offsetX;
+                let y = e.clientY - canvasRect.top - offsetY;
+                
+                // Constrain within canvas bounds
+                x = Math.max(0, Math.min(x, canvas.clientWidth - activeNote.offsetWidth));
+                y = Math.max(0, Math.min(y, canvas.clientHeight - activeNote.offsetHeight));
+
+                activeNote.style.left = `${x}px`;
+                activeNote.style.top = `${y}px`;
+            }
+        }
+
+        function endDrag(e) {
+            if (activeNote) {
+                const noteId = activeNote.id.replace('note-', '');
+                const newPosition = {
+                    x: parseInt(activeNote.style.left, 10),
+                    y: parseInt(activeNote.style.top, 10)
+                };
+                
+                // Update the position in Firestore
+                updateNotePosition(noteId, newPosition);
+
+                // Reset styles
+                activeNote.style.zIndex = '';
+                activeNote = null;
+            }
+        }
+
+        // --- UTILITY FUNCTIONS ---
+
+        /**
+         * Generates a random pastel color for new notes.
+         * @returns {string} - A hex color code.
+         */
+        function getRandomColor() {
+            const colors = ['#FFF2C4', '#DDEBF8', '#D7F3E3', '#F6DCE0', '#EAE4F4'];
+            return colors[Math.floor(Math.random() * colors.length)];
+        }
+        
+        /**
+         * Sets up all the initial event listeners for the application.
+         */
+        function setupEventListeners() {
+            document.getElementById('createBoardBtn').addEventListener('click', createNewBoard);
+            document.getElementById('joinBoardBtn').addEventListener('click', () => {
+                const boardId = document.getElementById('joinBoardInput').value.trim();
+                joinBoard(boardId);
+            });
+            document.getElementById('addNoteBtn').addEventListener('click', addNote);
+            document.getElementById('exitBoardBtn').addEventListener('click', exitBoard);
+
+            // Drag and drop listeners on the canvas
+            canvas.addEventListener('mousedown', startDrag);
+            canvas.addEventListener('mousemove', drag);
+            canvas.addEventListener('mouseup', endDrag);
+            canvas.addEventListener('mouseleave', endDrag); // Stop dragging if mouse leaves canvas
+        }
+
+        // --- START THE APP ---
+        main();
+
+    </script>
+</body>
+</html>
